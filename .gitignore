@@ -15,3 +15,9 @@ todo
 *.pdf
 *.md
 db_migration.txt
+# Import source data (personal info) — never commit
+*.numbers
+*.xls
+*.xlsx
+tools/import/source/
+!tools/import/README.md
