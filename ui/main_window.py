@@ -168,7 +168,7 @@ class MainWindow(QMainWindow):
         self.stack.addWidget(self.certificate_view)
 
         # ── Signals ──────────────────────────────────────────────────────────
-        self.nav_list.clicked.connect(lambda: self.stack.setCurrentIndex(0))
+        self.nav_list.clicked.connect(lambda: (self._reload(), self.stack.setCurrentIndex(0)))
         self.nav_stats.clicked.connect(lambda: self.stack.setCurrentIndex(1))
         self.nav_users.clicked.connect(lambda: self._open_user_mgmt())
         self.nav_sacrament.clicked.connect(lambda: self.stack.setCurrentIndex(3))
@@ -176,6 +176,7 @@ class MainWindow(QMainWindow):
         self.nav_certificate.clicked.connect(lambda: self.stack.setCurrentIndex(5))
         self.detail_view.movedout_sig.connect(self._on_movedout)
         self.movedout_view.reactivated.connect(self._reload)
+        self.sacrament_entry_view.members_changed.connect(self._reload)
         self.list_view.add_btn.clicked.connect(self._add)
         self.list_view.row_selected.connect(self.detail_view.load)
         self.detail_view.edit_sig.connect(self._edit)
@@ -272,6 +273,10 @@ class MainWindow(QMainWindow):
     def _delete(self, pno):
         msg = f"교적을 삭제하시겠습니까?\n{pno}\n\n이 작업은 되돌릴 수 없습니다."
         if QMessageBox.question(self, "삭제 확인", msg) == QMessageBox.StandardButton.Yes:
-            self.db.hard_delete(pno)
+            try:
+                self.db.hard_delete(pno)
+            except ValueError as e:
+                QMessageBox.warning(self, "삭제할 수 없음", str(e))
+                return
             self._reload()
             self.detail_view.show_empty()

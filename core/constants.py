@@ -142,3 +142,14 @@ AREA_DISP = [f"{a[0]}  {a[1]}" for a in AREAS]
 RELATIONS = ["세대주", "배우자", "자녀", "부모", "기타가족"]
 
 HOUSEHOLD_RELATIONS = ["세대주", "배우자", "자녀", "부모", "기타가족"]
+
+# Default place pre-filled on baptism / confirmation / wedding entry forms
+HOME_PARISH = "보스턴 성안뚜안다뷜리 성당"
+
+# Relation to the 세대주, as staff write it on registration forms.
+# "본인" means this person is the 세대주 of a new household.
+FAMILY_RELATIONS = ["본인", "남편", "아내", "아들", "딸", "부", "모",
+                    "손자", "손녀", "사위", "며느리", "형제자매", "기타"]
+
+# Relation of the family contact on a death record
+DEATH_FAMILY_RELATIONS = ["배우자", "자녀", "부모", "형제자매", "기타"]

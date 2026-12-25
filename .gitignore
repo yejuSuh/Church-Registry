@@ -21,3 +21,5 @@ db_migration.txt
 *.xlsx
 tools/import/source/
 !tools/import/README.md
+error.log
+!.github/RELEASE_NOTES.md

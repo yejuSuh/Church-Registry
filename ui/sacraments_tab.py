@@ -4,12 +4,41 @@ from PyQt6.QtWidgets import (
 )
 
 from core.constants import C
-from ui.ui_helpers import fv, mk_btn, shdr
+from ui.ui_helpers import fv, mk_btn, shdr, age_at
 
 _STATUS_STYLE = {
     "예정": "background:#b05a00;color:#fff;padding:1px 7px;border-radius:3px;font-size:11px;",
     "완료": "background:#2a7a2a;color:#fff;padding:1px 7px;border-radius:3px;font-size:11px;",
 }
+
+
+
+def _name_bapt(rec, key):
+    """'홍길동 (베드로)' from a name column and its *_bapt sibling."""
+    name, bn = fv(rec, key), fv(rec, f"{key}_bapt")
+    return f"{name} ({bn})" if name and bn else name
+
+
+def _spouse_pairs(rec, side, label):
+    return [
+        (label,                     fv(rec, f"{side}_name")),
+        (f"{label} 영문명",         fv(rec, f"{side}_name_english")),
+        (f"{label} 세례명",         fv(rec, f"{side}_name_bapt")),
+        (f"{label} 생년월일",       fv(rec, f"{side}_birth_date")),
+        (f"{label} 출신지",         fv(rec, f"{side}_birthplace")),
+        (f"{label} 소속 교구",      fv(rec, f"{side}_diocese")),
+        (f"{label} 소속 본당",      fv(rec, f"{side}_parish")),
+        (f"{label} 세례일",         fv(rec, f"{side}_baptism_date")),
+        (f"{label} 세례 교구",      fv(rec, f"{side}_baptism_diocese")),
+        (f"{label} 세례 본당",      fv(rec, f"{side}_baptism_parish")),
+        (f"{label} 부",             _name_bapt(rec, f"{side}_father_name")),
+        (f"{label} 모",             _name_bapt(rec, f"{side}_mother_name")),
+    ]
+
+
+def _death_age(member, rec):
+    a = age_at(fv(member, "birth_date"), fv(rec, "date_death"))
+    return f"{a}세" if a is not None else ""
 
 
 from forms.sacrament_forms import (
@@ -77,6 +106,8 @@ class SacramentsTab(QWidget):
                 ("세례 성당",     fv(rec, "parish")),
                 ("집전자",        fv(rec, "officiant_name")),
                 ("집전자 세례명", fv(rec, "officiant_name_bapt")),
+                ("부",            _name_bapt(rec, "father_name")),
+                ("모",            _name_bapt(rec, "mother_name")),
                 ("대부/대모",     fv(rec, "godparent_name_ko")),
                 ("대부/대모 영문명", fv(rec, "godparent_name_en")),
                 ("대부/대모 세례명", fv(rec, "godparent_name_bapt")),
@@ -102,7 +133,10 @@ class SacramentsTab(QWidget):
                 ("대부/대모",     fv(rec, "godparent_name_ko")),
                 ("대부/대모 영문명", fv(rec, "godparent_name_en")),
                 ("대부/대모 세례명", fv(rec, "godparent_name_bapt")),
-                ("이름 (등록 외)", fv(rec, "person_name")),
+                ("세례일",        fv(rec, "baptism_date")),
+                ("세례 교구",     fv(rec, "baptism_diocese")),
+                ("세례 성당",     fv(rec, "baptism_parish")),
+                ("이름 (등록 외)", _name_bapt(rec, "person_name")),
             ],
             confirmation_menu, status_info=("confirmation", "id"))
 
@@ -116,15 +150,11 @@ class SacramentsTab(QWidget):
                 ("혼인일",        fv(rec, "date")),
                 ("형태",          fv(rec, "wedding_type")),
                 ("형태 상세",     fv(rec, "type_other")),
-                ("신랑",          fv(rec, "groom_name")),
-                ("신랑 영문명",   fv(rec, "groom_name_english")),
-                ("신랑 세례명",   fv(rec, "groom_name_bapt")),
-                ("신부",          fv(rec, "bride_name")),
-                ("신부 영문명",   fv(rec, "bride_name_english")),
-                ("신부 세례명",   fv(rec, "bride_name_bapt")),
+                ("혼인 교구",     fv(rec, "diocese")),
+                ("혼인 장소",     fv(rec, "parish")),
                 ("집전자",        fv(rec, "officiant_name")),
                 ("집전자 세례명", fv(rec, "officiant_name_bapt")),
-            ],
+            ] + _spouse_pairs(rec, "groom", "신랑") + _spouse_pairs(rec, "bride", "신부"),
             wedding_menu, status_info=("wedding", "wedding_no"))
 
         communion_menu = QMenu(self)
@@ -148,9 +178,11 @@ class SacramentsTab(QWidget):
             lambda rec: [
                 ("사망일",   fv(rec, "date_death")),
                 ("장소",     fv(rec, "cemetery")),
+                ("나이 (만)", _death_age(p, rec)),
                 ("병자성사", fv(rec, "last_rites_date")),
+                ("병자성사 집전자", fv(rec, "last_rites_officiant")),
                 ("유족",     fv(rec, "family_name")),
-                ("주소",     fv(rec, "address")),
+                ("관계",     fv(rec, "family_relation")),
             ],
             lambda: open_dialog(DeathForm))
 

@@ -4,8 +4,8 @@ from PyQt6.QtWidgets import (
 )
 from PyQt6.QtCore import Qt
 
-from core.constants import C
-from ui.ui_helpers import fv, mk_btn, mk_entry, mk_date, mk_combo, vbox_field, ge
+from core.constants import C, HOME_PARISH, DEATH_FAMILY_RELATIONS
+from ui.ui_helpers import fv, mk_btn, mk_entry, mk_date, mk_combo, vbox_field, ge, age_at, dates_ok
 
 
 class _SpousePicker(QWidget):
@@ -101,9 +101,9 @@ class BaptismForm(QDialog):
         member = db.get(pno)
         fv_ = lambda k: str(member[k]).strip() if member and member[k] else ""
 
-        self.date_e   = add("세례일(MM/DD/YYYY)",      mk_date(), 0, 0)
+        self.date_e   = add("세례일",      mk_date(), 0, 0)
         self.dioc_e   = add("교구",        mk_entry(), 0, 1)
-        self.church_e = add("세례 성당",   mk_entry(), 0, 2)
+        self.church_e = add("세례 성당",   mk_entry(HOME_PARISH), 0, 2)
         self.bname_e  = add("세례명",      mk_entry(fv_("baptismal_name")), 1, 0)
         self.off_e    = add("집전자",      mk_entry(), 1, 1)
         self.off_bn_e = add("집전자 세례명", mk_entry(), 1, 2)
@@ -115,6 +115,8 @@ class BaptismForm(QDialog):
         bbl.addWidget(cb); bbl.addWidget(sb); outer.addWidget(bb)
 
     def _save(self):
+        if not dates_ok(self):
+            return
         try:
             bname = ge(self.bname_e) or None
             if bname:
@@ -151,9 +153,9 @@ class ConfirmationForm(QDialog):
         def add(lbl, w, r, c, span=1):
             g.addWidget(vbox_field(lbl, w, C['card']), r, c, 1, span); return w
 
-        self.date_e   = add("견진일(MM/DD/YYYY)",      mk_date(), 0, 0)
+        self.date_e   = add("견진일",      mk_date(), 0, 0)
         self.dioc_e   = add("교구",        mk_entry(), 0, 1)
-        self.church_e = add("견진 성당",   mk_entry(), 0, 2)
+        self.church_e = add("견진 성당",   mk_entry(HOME_PARISH), 0, 2)
         self.off_e    = add("집전자",      mk_entry(), 1, 0)
         self.cname_e  = add("견진명",      mk_entry(), 1, 1, 2)
 
@@ -164,6 +166,8 @@ class ConfirmationForm(QDialog):
         bbl.addWidget(cb); bbl.addWidget(sb); outer.addWidget(bb)
 
     def _save(self):
+        if not dates_ok(self):
+            return
         try:
             self.db.create_confirmation_record(dict(
                 member_id=self.pno,
@@ -197,7 +201,7 @@ class CommunionForm(QDialog):
         def add(lbl, w, r, c, span=1):
             g.addWidget(vbox_field(lbl, w, C['card']), r, c, 1, span); return w
 
-        self.date_e   = add("첫영성체일(MM/DD/YYYY)", mk_date(), 0, 0)
+        self.date_e   = add("첫영성체일", mk_date(), 0, 0)
         self.church_e = add("성당",      mk_entry(), 0, 1, 2)
         self.dioc_e   = add("교구",      mk_entry(), 1, 0)
         self.off_e    = add("집전자",    mk_entry(), 1, 1)
@@ -209,6 +213,8 @@ class CommunionForm(QDialog):
         bbl.addWidget(cb); bbl.addWidget(sb); outer.addWidget(bb)
 
     def _save(self):
+        if not dates_ok(self):
+            return
         try:
             self.db.create_communion_record(dict(
                 member_id=self.pno,
@@ -242,8 +248,9 @@ class WeddingForm(QDialog):
         def add(lbl, w, r, c, span=1):
             g.addWidget(vbox_field(lbl, w, C['card']), r, c, 1, span); return w
 
-        self.date_e  = add("혼인일(MM/DD/YYYY)", mk_date(), 0, 0)
+        self.date_e  = add("혼인일", mk_date(), 0, 0)
         self.type_cb = add("형태", mk_combo(["성사혼", "관면혼", "단순유효화혼", "바오로특전혼", "근본유효화혼", "기타"]), 0, 1, 2)
+        self.par_e   = add("혼인 장소", mk_entry(HOME_PARISH), 0, 3)
         self.role_cb = add("역할", mk_combo(["신랑", "신부"]), 1, 0)
         self.off_e   = add("집전자", mk_entry(), 1, 1, 3)
         bl.addLayout(g)
@@ -269,6 +276,8 @@ class WeddingForm(QDialog):
         bbl.addWidget(cb); bbl.addWidget(sb); outer.addWidget(bb)
 
     def _save(self):
+        if not dates_ok(self):
+            return
         if not self.spouse.get_name():
             QMessageBox.warning(self, "오류", "배우자 이름을 입력하세요.")
             return
@@ -278,6 +287,7 @@ class WeddingForm(QDialog):
             data = dict(
                 date=ge(self.date_e) or None,
                 wedding_type=wtype,
+                parish=ge(self.par_e) or None,
                 officiant_name=ge(self.off_e) or None,
             )
             if wtype == "기타":
@@ -300,13 +310,14 @@ class WeddingForm(QDialog):
 
 
 class DeathForm(QDialog):
-    """Death record intake: shows member info (read-only), then collects death date,
-    cemetery address, last-rites date, a family contact name, and current address."""
+    """Death record intake: member info (pre-filled, editable), then death date
+    with auto-calculated age, place, family contact + relation, and 병자성사
+    date/officiant."""
 
     def __init__(self, parent, db, pno, name, on_save=None):
         super().__init__(parent)
         self.db = db; self.pno = pno; self.on_save = on_save
-        self.setWindowTitle("사망 기록 추가"); self.resize(600, 360); self.setModal(True)
+        self.setWindowTitle("사망 기록 추가"); self.resize(640, 420); self.setModal(True)
 
         from PyQt6.QtWidgets import QScrollArea, QFrame
         outer = QVBoxLayout(self); outer.setContentsMargins(0, 0, 0, 0); outer.setSpacing(0)
@@ -332,15 +343,29 @@ class DeathForm(QDialog):
         g.addWidget(shdr("✟  고인 정보"), r, 0, 1, 4); r += 1
         self.name_e    = add("이름",    mk_entry(fv_("name")),            r, 0)
         self.bname_e   = add("세례명",  mk_entry(fv_("baptismal_name")),  r, 1)
-        self.birth_e   = add("생년월일(MM/DD/YYYY)", mk_entry(fv_("birth_date")),     r, 2); r += 1
+        self.birth_e   = add("생년월일", mk_date(fv_("birth_date")),      r, 2); r += 1
         self.cur_addr_e = add("현 주소", mk_entry(fv_("address")),        r, 0, 4); r += 1
 
         # ── 사망 정보 ────────────────────────────────────────────────────────
         g.addWidget(shdr("📋  사망 정보"), r, 0, 1, 4); r += 1
-        self.date_e   = add("사망일(MM/DD/YYYY)",       mk_date(), r, 0)
-        self.family_e = add("유족 (연락 가족)", mk_entry(), r, 1, 2); r += 1
-        self.cemetery_e = add("묘지 주소",  mk_entry(), r, 0, 4); r += 1
-        self.rites_e  = add("병자성사일(MM/DD/YYYY)",   mk_date(), r, 0, 2); r += 1
+        self.date_e   = add("사망일",       mk_date(), r, 0)
+        self.age_e    = add("나이 (만)",    mk_entry(), r, 1)
+        self.age_e.setReadOnly(True)
+        self.age_e.setPlaceholderText("자동 계산")
+        self.age_e.setStyleSheet(f"background:{C['header']};")
+        self.cemetery_e = add("장소 (묘지)", mk_entry(), r, 2, 2); r += 1
+        self.family_e = add("유족 이름",     mk_entry(), r, 0, 2)
+        self.family_rel_cb = add("관계", mk_combo(DEATH_FAMILY_RELATIONS), r, 2)
+        self.family_rel_cb.setEditable(True); r += 1
+        self.rites_e  = add("병자성사일",   mk_date(), r, 0)
+        self.rites_off_e = add("병자성사 집전자", mk_entry(), r, 1); r += 1
+
+        def update_age():
+            a = age_at(ge(self.birth_e), ge(self.date_e))
+            self.age_e.setText(f"{a}세" if a is not None else "")
+        self.birth_e.textChanged.connect(lambda _: update_age())
+        self.date_e.textChanged.connect(lambda _: update_age())
+        update_age()
 
         g.setRowStretch(r, 1)
 
@@ -351,6 +376,8 @@ class DeathForm(QDialog):
         bbl.addWidget(cb); bbl.addWidget(sb); outer.addWidget(bb)
 
     def _save(self):
+        if not dates_ok(self):
+            return
         if not ge(self.date_e):
             QMessageBox.warning(self, "오류", "사망일을 입력하세요.")
             return
@@ -367,7 +394,9 @@ class DeathForm(QDialog):
                 date_death=ge(self.date_e) or None,
                 cemetery=ge(self.cemetery_e) or None,
                 last_rites_date=ge(self.rites_e) or None,
+                last_rites_officiant=ge(self.rites_off_e) or None,
                 family_name=ge(self.family_e) or None,
+                family_relation=(ge(self.family_rel_cb) or None) if ge(self.family_e) else None,
             ))
             if self.on_save: self.on_save()
             self.accept()
@@ -392,7 +421,7 @@ class MoveInForm(QDialog):
         def add(lbl, w, r, c, span=1):
             g.addWidget(vbox_field(lbl, w, C['card']), r, c, 1, span); return w
 
-        self.date_e    = add("전입일(MM/DD/YYYY)", mk_date(), 0, 0)
+        self.date_e    = add("전입일", mk_date(), 0, 0)
         self.diocese_e = add("이전 교구",           mk_entry(), 0, 1)
         self.parish_e  = add("이전 성당",           mk_entry(), 0, 2)
         self.addr_e    = add("이전 성당 주소",       mk_entry(), 1, 0, 3)
@@ -404,6 +433,8 @@ class MoveInForm(QDialog):
         bbl.addWidget(cb); bbl.addWidget(sb); outer.addWidget(bb)
 
     def _save(self):
+        if not dates_ok(self):
+            return
         if not ge(self.date_e):
             QMessageBox.warning(self, "오류", "전입일을 입력하세요.")
             return
@@ -438,7 +469,7 @@ class MoveOutForm(QDialog):
         def add(lbl, w, r, c, span=1):
             g.addWidget(vbox_field(lbl, w, C['card']), r, c, 1, span); return w
 
-        self.date_e    = add("전출일(MM/DD/YYYY)", mk_date(), 0, 0)
+        self.date_e    = add("전출일", mk_date(), 0, 0)
         self.diocese_e = add("새 교구",             mk_entry(), 0, 1)
         self.parish_e  = add("새 성당",             mk_entry(), 0, 2)
         self.addr_e    = add("새 성당 주소",         mk_entry(), 1, 0, 3)
@@ -450,6 +481,8 @@ class MoveOutForm(QDialog):
         bbl.addWidget(cb); bbl.addWidget(sb); outer.addWidget(bb)
 
     def _save(self):
+        if not dates_ok(self):
+            return
         if not ge(self.date_e):
             QMessageBox.warning(self, "오류", "전출일을 입력하세요.")
             return

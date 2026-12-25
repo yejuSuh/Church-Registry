@@ -133,6 +133,71 @@ class PersonPicker(QWidget):
         return bool(self.member_id or self.kr_e.text().strip())
 
 
+class HouseholdPicker(QWidget):
+    """Search an existing household by its 세대주 name; household_id/head_id set on pick."""
+
+    def __init__(self, db, on_pick=None):
+        super().__init__()
+        self.db = db
+        self.household_id = None
+        self.head_id = None
+        self.on_pick = on_pick
+
+        lay = QVBoxLayout(self); lay.setContentsMargins(0, 0, 0, 0); lay.setSpacing(4)
+        row = QHBoxLayout(); row.setContentsMargins(0, 0, 0, 0); row.setSpacing(6)
+        self.search_e = mk_entry()
+        self.search_e.setPlaceholderText("세대주 검색 (이름/세례명)")
+        self.unlink_btn = mk_btn("연결 해제", "btn_muted")
+        self.unlink_btn.setFixedWidth(76); self.unlink_btn.setVisible(False)
+        row.addWidget(self.search_e, 1); row.addWidget(self.unlink_btn)
+        lay.addLayout(row)
+
+        self.results = QListWidget(); self.results.setFixedHeight(80)
+        self.results.setVisible(False)
+        lay.addWidget(self.results)
+
+        self.linked_lbl = QLabel()
+        self.linked_lbl.setStyleSheet(f"color:{C['success']};font-weight:bold;background:transparent;")
+        self.linked_lbl.setVisible(False)
+        lay.addWidget(self.linked_lbl)
+
+        self.search_e.textChanged.connect(self._on_search)
+        self.results.itemClicked.connect(self._on_select)
+        self.unlink_btn.clicked.connect(self.reset)
+
+    def _on_search(self, text):
+        rows = self.db.search_households(text.strip(), limit=8) if text.strip() else []
+        self.results.clear()
+        for r in rows:
+            label = f"세대주 {fv(r,'head_name')}  {fv(r,'head_bapt')}  [{fv(r,'head_display_id')}]"
+            item = QListWidgetItem(label)
+            item.setData(Qt.ItemDataRole.UserRole, r)
+            self.results.addItem(item)
+        self.results.setVisible(bool(rows))
+
+    def _on_select(self, item):
+        r = item.data(Qt.ItemDataRole.UserRole)
+        self.household_id = r["household_id"]
+        self.head_id = r["head_member_id"]
+        self.linked_lbl.setText(f"✓  세대주 {fv(r,'head_name')}  [{fv(r,'head_display_id')}]")
+        self.linked_lbl.setVisible(True)
+        self.results.setVisible(False)
+        self.search_e.blockSignals(True); self.search_e.clear(); self.search_e.blockSignals(False)
+        self.search_e.setEnabled(False)
+        self.unlink_btn.setVisible(True)
+        if self.on_pick:
+            self.on_pick(self.head_id)
+
+    def reset(self):
+        self.household_id = None
+        self.head_id = None
+        self.search_e.setEnabled(True)
+        self.search_e.clear()
+        self.results.setVisible(False)
+        self.linked_lbl.setVisible(False)
+        self.unlink_btn.setVisible(False)
+
+
 class WeddingMatchDialog(QDialog):
     """Small chooser listing existing `wedding` rows that might match the
     applicant's marriage, so the adult confirmation/initiation intake forms

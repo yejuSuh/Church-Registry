@@ -6,6 +6,27 @@ PyQt6 + SQLite 기반이며, 데이터베이스는 파일 하나(`church_registr
 
 ---
 
+## 📥 다운로드
+
+**최신 버전: [v1.4.0](https://github.com/yejuSuh/Church-Registry/releases/latest)**
+
+| 운영체제 | 다운로드 |
+|---|---|
+| Windows 10 / 11 | [church_app_windows.zip](https://github.com/yejuSuh/Church-Registry/releases/latest/download/church_app_windows.zip) |
+| macOS (Apple Silicon, M1 이상) | [church_app_mac.zip](https://github.com/yejuSuh/Church-Registry/releases/latest/download/church_app_mac.zip) |
+
+설치 방법과 기존 자료를 옮기는 방법은 [릴리스 페이지](https://github.com/yejuSuh/Church-Registry/releases/latest)를 참고하세요.
+**업데이트하기 전에 `church_registry.db`를 꼭 백업하세요.**
+
+### 🆕 v1.4.0 업데이트
+
+- 성사 기록 저장 시 프로그램이 갑자기 닫히던 문제 수정
+- 일부 성사 기록을 저장하면 교인의 다른 정보가 지워지던 문제 수정
+- 세례·견진·혼인·전입·사망 입력 화면 개선 (가족 교적 연결, 신랑·신부 동시 입력, 나이 자동 계산 등)
+- 날짜 입력 시 `/` 자동 입력, 본당 이름 기본 입력
+
+---
+
 ## 📁 프로젝트 구조
 
 ```
@@ -50,9 +71,9 @@ church/
 |---|---|
 | `member`, `member_status` | 교인 기본 정보 및 상태 |
 | `household`, `district` | 세대, 구역 |
-| `baptism`, `confirmation`, `wedding` | 성사 기록 |
+| `baptism`, `confirmation`, `communion`, `wedding`, `death` | 성사 및 사망 기록 |
 | `sacrament_counter` | 성사 대장 번호 발급 |
-| `moveout` | 전출 기록 |
+| `movein`, `moveout` | 전입·전출 기록 |
 | `app_users` | 프로그램 사용자 계정 (관리자 / 직원) |
 
 ---

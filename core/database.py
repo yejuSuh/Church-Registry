@@ -338,6 +338,57 @@ class DB:
                     )
             c.commit()
 
+        # Tables/columns added after the tables above existed. Runs last so a
+        # fresh install (where the sacrament tables were only just created)
+        # gets them too -- the ALTERs in the first block skip missing tables.
+        with self._conn() as c:
+            c.execute("""
+                CREATE TABLE IF NOT EXISTS communion (
+                    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+                    communion_no        TEXT UNIQUE,
+                    member_id           INTEGER REFERENCES member(member_id) ON DELETE SET NULL,
+                    is_adp              INTEGER DEFAULT 0 CHECK(is_adp IN (0,1)),
+                    date                TEXT,
+                    diocese             TEXT,
+                    parish              TEXT,
+                    officiant_name      TEXT,
+                    officiant_name_bapt TEXT,
+                    status              TEXT,
+                    created_at          TEXT
+                )
+            """)
+            c.execute("CREATE INDEX IF NOT EXISTS idx_communion_member ON communion(member_id)")
+            c.execute("""
+                CREATE TRIGGER IF NOT EXISTS trg_communion_created_at
+                AFTER INSERT ON communion WHEN NEW.created_at IS NULL
+                BEGIN UPDATE communion SET created_at = strftime('%m/%d/%Y','now')
+                      WHERE rowid = NEW.rowid; END
+            """)
+            spouse_cols = [
+                "birth_date", "diocese", "parish",
+                "baptism_date", "baptism_diocese", "baptism_parish",
+                "father_name", "father_name_bapt", "mother_name", "mother_name_bapt",
+                "birthplace",
+            ]
+            for tbl, new_cols in [
+                ("baptism", ["person_name",
+                             "father_name", "father_name_bapt",
+                             "mother_name", "mother_name_bapt"]),
+                ("confirmation", ["confirmation_name", "person_name", "person_name_bapt",
+                                  "baptism_date", "baptism_diocese", "baptism_parish"]),
+                ("communion", ["person_name"]),
+                ("wedding", ["diocese", "parish"]
+                            + [f"{side}_{col}" for side in ("groom", "bride") for col in spouse_cols]),
+                ("death", ["family_name", "family_relation", "last_rites_officiant"]),
+                ("movein", ["former_address"]),
+                ("moveout", ["dest_address"]),
+            ]:
+                cols = {r[1] for r in c.execute(f"PRAGMA table_info({tbl})").fetchall()}
+                for col in new_cols:
+                    if cols and col not in cols:
+                        c.execute(f"ALTER TABLE {tbl} ADD COLUMN {col} TEXT")
+            c.commit()
+
     def _conn(self):
         """Return a new connection with Row factory and foreign-key enforcement enabled."""
         c = sqlite3.connect(self.path)
@@ -730,8 +781,16 @@ class DB:
         return new_mid
 
     def update(self, pno, data):
-        """Update member profile and family dues fields for an existing member."""
+        """Update member profile and family dues fields for an existing member.
+        Fields absent from data keep their stored values, so forms that edit
+        only a few fields (e.g. 세례명) never blank the rest."""
         mid = int(pno)
+        current = self.get(mid)
+        if current:
+            data = {**{k: current[k] for k in (
+                "name", "name_english", "baptismal_name", "birth_date", "sex",
+                "address", "postal_code", "phone", "email", "occupation", "notes",
+            )}, **data}
         with self._conn() as c:
             c.execute(
                 "UPDATE member SET name_ko=?, name_en=?, baptismal_name=?,"
@@ -833,8 +892,17 @@ class DB:
             return c.execute(sql, p).fetchall()
 
     def hard_delete(self, pno):
-        """Permanently delete a member and all ON DELETE CASCADE-linked rows."""
+        """Permanently delete a member and all ON DELETE CASCADE-linked rows.
+        A 세대주 living alone takes the household with them; one with other
+        household members can't be deleted until a new 세대주 is chosen."""
         with self._conn() as c:
+            others = c.execute(
+                "SELECT COUNT(*) FROM household h JOIN family f ON f.household_id=h.household_id"
+                " WHERE h.head_member_id=? AND f.member_id!=?", (int(pno), int(pno)),
+            ).fetchone()[0]
+            if others:
+                raise ValueError("다른 가족이 있는 세대의 세대주입니다. 세대주를 먼저 변경한 뒤 삭제하세요.")
+            c.execute("DELETE FROM household WHERE head_member_id=?", (int(pno),))
             c.execute("DELETE FROM member WHERE member_id=?", (int(pno),))
             c.commit()
 
@@ -906,12 +974,13 @@ class DB:
         with self._conn() as c:
             movein_id = self._next_record_id(c, "movein", "movein_id")
             c.execute(
-                "INSERT INTO movein (movein_id, member_id, date, former_diocese, former_parish)"
-                " VALUES (?,?,?,?,?)",
+                "INSERT INTO movein (movein_id, member_id, date, former_diocese, former_parish,"
+                " former_address) VALUES (?,?,?,?,?,?)",
                 (movein_id, mid,
                  data.get("date") or None,
                  data.get("former_diocese") or None,
-                 data.get("former_parish") or None),
+                 data.get("former_parish") or None,
+                 data.get("former_address") or None),
             )
             c.commit()
 
@@ -921,61 +990,68 @@ class DB:
         with self._conn() as c:
             moveout_id = self._next_record_id(c, "moveout", "moveout_id")
             c.execute(
-                "INSERT INTO moveout (moveout_id, member_id, date, dest_diocese, dest_parish)"
-                " VALUES (?,?,?,?,?)",
+                "INSERT INTO moveout (moveout_id, member_id, date, dest_diocese, dest_parish,"
+                " dest_address) VALUES (?,?,?,?,?,?)",
                 (moveout_id, mid,
                  data.get("date") or None,
                  data.get("dest_diocese") or None,
-                 data.get("dest_parish") or None),
+                 data.get("dest_parish") or None,
+                 data.get("dest_address") or None),
             )
             c.commit()
 
     # ── Sacrament write methods ──────────────────────────────────────────────
 
-    def create_baptism(self, data):
-        """Insert a baptism record; auto-assigns baptism_no and defaults status to '예정'."""
+    def _insert_sacrament(self, table, no_col, sacrament_type, data):
+        """Shared insert for baptism/confirmation/wedding/communion. Status
+        defaults to '예정'. A number typed by staff (e.g. another parish's
+        register number on a transfer) is kept, with a /2, /3... suffix if it
+        is already taken; otherwise a new YYYY-#### number is assigned."""
         data.setdefault("status", "예정")
-        if not data.get("baptism_no"):
-            data["baptism_no"] = self.next_sacrament_no("baptism")
+        with self._conn() as c:
+            no = (data.get(no_col) or "").strip()
+            if no:
+                base, k = no, 1
+                while c.execute(f"SELECT 1 FROM {table} WHERE {no_col}=?", (no,)).fetchone():
+                    k += 1; no = f"{base}/{k}"
+                data[no_col] = no
+        if not data.get(no_col):
+            data[no_col] = self.next_sacrament_no(sacrament_type)
         cols = list(data.keys())
-        sql = f"INSERT INTO baptism ({','.join(cols)}) VALUES ({','.join(['?']*len(cols))})"
+        sql = f"INSERT INTO {table} ({','.join(cols)}) VALUES ({','.join(['?']*len(cols))})"
         with self._conn() as c:
             c.execute(sql, list(data.values())); c.commit()
+
+    def create_baptism(self, data):
+        """Insert a baptism record; auto-assigns baptism_no and defaults status to '예정'."""
+        self._insert_sacrament("baptism", "baptism_no", "baptism", data)
 
     def create_confirmation_record(self, data):
         """Insert a confirmation record; auto-assigns confirmation_no and defaults status to '예정'."""
-        data.setdefault("status", "예정")
-        if not data.get("confirmation_no"):
-            data["confirmation_no"] = self.next_sacrament_no("confirmation")
-        cols = list(data.keys())
-        sql = f"INSERT INTO confirmation ({','.join(cols)}) VALUES ({','.join(['?']*len(cols))})"
-        with self._conn() as c:
-            c.execute(sql, list(data.values())); c.commit()
+        self._insert_sacrament("confirmation", "confirmation_no", "confirmation", data)
 
     def create_wedding_record(self, data):
         """Insert a wedding record; auto-assigns wedding_no and defaults status to '예정'."""
-        data.setdefault("status", "예정")
-        if not data.get("wedding_no"):
-            data["wedding_no"] = self.next_sacrament_no("wedding")
-        cols = list(data.keys())
-        sql = f"INSERT INTO wedding ({','.join(cols)}) VALUES ({','.join(['?']*len(cols))})"
-        with self._conn() as c:
-            c.execute(sql, list(data.values())); c.commit()
+        self._insert_sacrament("wedding", "wedding_no", "wedding", data)
 
     def create_communion_record(self, data):
         """Insert a first-communion record; auto-assigns communion_no and defaults status to '예정'."""
-        data.setdefault("status", "예정")
-        if not data.get("communion_no"):
-            data["communion_no"] = self.next_sacrament_no("communion")
-        cols = list(data.keys())
-        sql = f"INSERT INTO communion ({','.join(cols)}) VALUES ({','.join(['?']*len(cols))})"
-        with self._conn() as c:
-            c.execute(sql, list(data.values())); c.commit()
+        self._insert_sacrament("communion", "communion_no", "communion", data)
 
     def update_sacrament_status(self, table, pk_col, pk_val, status):
         """Set the status field (예정/완료) on any sacrament table row identified by pk_col=pk_val."""
         with self._conn() as c:
             c.execute(f"UPDATE {table} SET status=? WHERE {pk_col}=?", (status, pk_val))
+            c.commit()
+
+    def update_sacrament_record(self, table, pk_col, pk_val, data):
+        """Partial update of a sacrament row; keys must match actual column names."""
+        if not data:
+            return
+        set_clause = ",".join(f"{col}=?" for col in data)
+        with self._conn() as c:
+            c.execute(f"UPDATE {table} SET {set_clause} WHERE {pk_col}=?",
+                      list(data.values()) + [pk_val])
             c.commit()
 
     def delete_sacrament_record(self, table, pk_col, pk_val):
@@ -1103,6 +1179,33 @@ class DB:
                 )
             c.commit()
 
+    def add_new_member_to_household(self, member_id, household_id, relation):
+        """Join a just-created member to an existing household and renumber
+        them into the 세대주's house: reg_no AAA-BB-HHH-MM keeps the head's
+        AAA-BB-HHH and takes the next free MM, instead of the fresh house
+        number create() assigned."""
+        self.join_household(member_id, household_id, relation)
+        mid = int(member_id)
+        with self._conn() as c:
+            head = c.execute(
+                "SELECT m.reg_area, m.reg_no FROM household h"
+                " JOIN member m ON m.member_id=h.head_member_id WHERE h.household_id=?",
+                (int(household_id),),
+            ).fetchone()
+            if not head or not head["reg_no"] or len(head["reg_no"].split("-")) != 4:
+                return
+            prefix = head["reg_no"].rsplit("-", 1)[0]
+            seqs = [r[0].rsplit("-", 1)[1] for r in c.execute(
+                "SELECT reg_no FROM member WHERE reg_no LIKE ? AND member_id!=?",
+                (f"{prefix}-%", mid),
+            ).fetchall()]
+            nxt = max([int(s) for s in seqs if s.isdigit()] + [0]) + 1
+            c.execute(
+                "UPDATE member SET reg_area=?, reg_no=? WHERE member_id=?",
+                (head["reg_area"], f"{prefix}-{nxt:02d}", mid),
+            )
+            c.commit()
+
     def leave_household(self, member_id):
         """Detach a member from their current household (sets household_id=NULL)."""
         mid = int(member_id)
@@ -1161,7 +1264,7 @@ class DB:
             return []
         with self._conn() as c:
             return c.execute(
-                "SELECT h.household_id, TRIM(m.name_ko) AS head_name,"
+                "SELECT h.household_id, h.head_member_id, TRIM(m.name_ko) AS head_name,"
                 " TRIM(m.baptismal_name) AS head_bapt,"
                 " COALESCE(m.reg_no, m.reg_area || '-' || printf('%05d', m.member_id)) AS head_display_id"
                 " FROM household h"
@@ -1177,14 +1280,18 @@ class DB:
         with self._conn() as c:
             death_id = self._next_record_id(c, "death", "death_id")
             c.execute(
-                "INSERT INTO death (death_id, member_id, date_death, cemetery, last_rites_date)"
-                " VALUES (?,?,?,?,?)",
+                "INSERT INTO death (death_id, member_id, date_death, cemetery, last_rites_date,"
+                " last_rites_officiant, family_name, family_relation)"
+                " VALUES (?,?,?,?,?,?,?,?)",
                 (
                     death_id,
                     mid,
                     data.get("date_death", "") or "",
                     data.get("cemetery", "") or "",
                     data.get("last_rites_date", "") or "",
+                    data.get("last_rites_officiant") or None,
+                    data.get("family_name") or None,
+                    data.get("family_relation") or None,
                 ),
             )
             c.execute(

@@ -5,18 +5,25 @@ from PyQt6.QtWidgets import (
 )
 from PyQt6.QtCore import Qt
 
-from core.constants import C, AREA_DISP
-from ui.ui_helpers import fv, mk_btn, shdr, vbox_field, mk_entry, mk_combo, ge
+from core.constants import C, AREA_DISP, FAMILY_RELATIONS
+from ui.ui_helpers import fv, mk_btn, shdr, vbox_field, mk_entry, mk_date, mk_combo, ge, dates_ok
+from forms.person_picker import HouseholdPicker
 
 
 class ParishionerForm(QDialog):
-    def __init__(self, parent, db, pno=None, on_save=None, prefill_host="", prefill_area=""):
+    """New/edit 교적. A new 교적 also takes 세대 (세대주 + relation) and the
+    person's past 세례/견진/혼인 records; movein=True adds the 전입 section
+    (이전 본당) for someone transferring in from another parish."""
+
+    def __init__(self, parent, db, pno=None, on_save=None, prefill_host="", prefill_area="",
+                 movein=False):
         super().__init__(parent)
         self.db = db
         self.pno = pno
         self.on_save = on_save
-        self.setWindowTitle("교적 추가" if not pno else "교적 수정")
-        self.resize(700, 560)
+        self.movein = movein and not pno
+        self.setWindowTitle("교적 수정" if pno else ("전입 교적 등록" if self.movein else "교적 추가"))
+        self.resize(720, 560 if pno else 820)
         self.setModal(True)
 
         existing = db.get(pno) if pno else None
@@ -74,9 +81,7 @@ class ParishionerForm(QDialog):
         sex_disp = {'M': '남', 'F': '여'}.get(ev("sex"), '')
         self.sex_cb    = add("성별 *",        mk_combo(['', '남', '여'], sex_disp), r, 3); r += 1
 
-        self.birth_e = mk_entry(ev("birth_date"))
-        self.birth_e.setPlaceholderText("YYYY/MM/DD")
-        grid.addWidget(vbox_field("생년월일(MM/DD/YYYY) *", self.birth_e, C['card']), r, 0, 1, 2); r += 1
+        self.birth_e = add("생년월일 *", mk_date(ev("birth_date")), r, 0, 2); r += 1
 
         self.addr_e   = add("주소 *", mk_entry(ev("address")), r, 0, 3)
         self.postal_e = add("우편번호", mk_entry(ev("postal_code")), r, 3); r += 1
@@ -84,6 +89,9 @@ class ParishionerForm(QDialog):
         self.phone_e = add("전화",   mk_entry(ev("phone")),      r, 0)
         self.email_e = add("이메일", mk_entry(ev("email")),      r, 1)
         self.occ_e   = add("직업",   mk_entry(ev("occupation")), r, 2); r += 1
+
+        if not pno:
+            r = self._build_new_sections(grid, add, r)
 
         grid.addWidget(shdr("📝  메모"), r, 0, 1, 4); r += 1
         self.notes_te = QTextEdit()
@@ -102,6 +110,92 @@ class ParishionerForm(QDialog):
         bbl.addWidget(cancel_b); bbl.addWidget(save_b)
         outer.addWidget(bb)
 
+    def _build_new_sections(self, grid, add, r):
+        """세대 + past sacraments (+ 전입) sections, shown only for a new 교적."""
+        grid.addWidget(shdr("👪  세대"), r, 0, 1, 4); r += 1
+        self.rel_cb = add("세대주와의 관계 *", mk_combo(FAMILY_RELATIONS, "본인"), r, 0)
+        hint = QLabel("‘본인’이면 새 세대를 만들고 본인이 세대주가 됩니다.")
+        hint.setObjectName("mu")
+        grid.addWidget(hint, r, 1, 1, 3); r += 1
+
+        def on_household(head_id):
+            head = self.db.get(head_id) if head_id else None
+            if not head:
+                return
+            # 같은 세대 → 구역·주소를 세대주와 맞춤
+            i = next((k for k, d in enumerate(AREA_DISP) if d.startswith(fv(head, "reg_area"))), -1)
+            if i >= 0:
+                self.area_cb.setCurrentIndex(i)
+            if not ge(self.addr_e):
+                self.addr_e.setText(fv(head, "address"))
+                self.postal_e.setText(fv(head, "postal_code"))
+        self.household = HouseholdPicker(self.db, on_pick=on_household)
+        self._hh_field = vbox_field("세대주 *", self.household, C['card'])
+        grid.addWidget(self._hh_field, r, 0, 1, 4); r += 1
+        self.rel_cb.currentTextChanged.connect(lambda t: self._hh_field.setVisible(t != "본인"))
+        self._hh_field.setVisible(False)
+
+        def sacrament_rows(title, prefix, r):
+            grid.addWidget(shdr(title), r, 0, 1, 4); r += 1
+            widgets = dict(
+                diocese=add(f"{prefix} 교구", mk_entry(), r, 0),
+                parish=add(f"{prefix} 본당", mk_entry(), r, 1),
+                date=add(f"{prefix} 일자", mk_date(), r, 2),
+                no=add(f"{prefix} 번호", mk_entry(), r, 3),
+            )
+            return widgets, r + 1
+
+        self.bap_w, r  = sacrament_rows("✝  세례", "세례", r)
+        self.conf_w, r = sacrament_rows("🕊  견진", "견진", r)
+        self.wed_w, r  = sacrament_rows("💒  혼인", "혼인", r)
+
+        if self.movein:
+            grid.addWidget(shdr("📥  전입"), r, 0, 1, 4); r += 1
+            self.mi_date_e = add("전입일",    mk_date(),  r, 0)
+            self.mi_dioc_e = add("이전 교구", mk_entry(), r, 1)
+            self.mi_par_e  = add("이전 본당", mk_entry(), r, 2, 2); r += 1
+            self.mi_addr_e = add("이전 본당 주소", mk_entry(), r, 0, 4); r += 1
+        return r
+
+    def _save_new_records(self, mid, data):
+        """After creating the member: household, past sacraments, move-in."""
+        rel = ge(self.rel_cb)
+        if rel == "본인":
+            self.db.create_household(mid)
+        else:
+            self.db.add_new_member_to_household(mid, self.household.household_id, rel)
+
+        def vals(w):
+            return {k: ge(e) or None for k, e in w.items()}
+
+        b = vals(self.bap_w)
+        if any(b.values()):
+            self.db.create_baptism(dict(
+                member_id=mid, baptism_no=b["no"], date=b["date"],
+                diocese=b["diocese"], parish=b["parish"], status="완료"))
+        cf = vals(self.conf_w)
+        if any(cf.values()):
+            self.db.create_confirmation_record(dict(
+                member_id=mid, confirmation_no=cf["no"], date=cf["date"],
+                diocese=cf["diocese"], parish=cf["parish"], status="완료"))
+        w = vals(self.wed_w)
+        if any(w.values()):
+            side = "bride" if data["sex"] == "F" else "groom"
+            self.db.create_wedding_record({
+                "wedding_no": w["no"], "date": w["date"],
+                "diocese": w["diocese"], "parish": w["parish"], "status": "완료",
+                f"{side}_id": mid, f"{side}_name": data["name"],
+                f"{side}_name_bapt": data["baptismal_name"] or None,
+            })
+        if self.movein:
+            self.db.create_movein_record(dict(
+                member_id=mid,
+                date=ge(self.mi_date_e) or None,
+                former_diocese=ge(self.mi_dioc_e) or None,
+                former_parish=ge(self.mi_par_e) or None,
+                former_address=ge(self.mi_addr_e) or None,
+            ))
+
     def _save(self):
         required = [
             (self.name_kr_e, "한글 이름을 입력하세요."),
@@ -116,6 +210,11 @@ class ParishionerForm(QDialog):
                 QMessageBox.warning(self, "오류", msg)
                 widget.setFocus()
                 return
+        if not dates_ok(self):
+            return
+        if not self.pno and ge(self.rel_cb) != "본인" and not self.household.household_id:
+            QMessageBox.warning(self, "오류", "세대주를 검색해서 선택하세요. (본인이 세대주면 관계를 ‘본인’으로)")
+            return
 
         area_code = ge(self.area_cb).split(None, 1)[0]
         pno = self.pno if self.pno else self.db.next_no(area_code)
@@ -141,6 +240,7 @@ class ParishionerForm(QDialog):
                 self.db.update(self.pno, data)
             else:
                 self._last_created_mid = self.db.create(data)
+                self._save_new_records(self._last_created_mid, data)
             if self.on_save:
                 self.on_save()
             self.accept()

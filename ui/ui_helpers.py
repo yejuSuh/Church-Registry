@@ -1,7 +1,9 @@
+import re
+
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QLabel, QPushButton,
     QLineEdit, QComboBox, QCheckBox, QTextEdit,
-    QDateEdit, QStyle, QStyleOptionButton,
+    QDateEdit, QStyle, QStyleOptionButton, QMessageBox,
 )
 from PyQt6.QtCore import Qt, QDate, QRectF
 from PyQt6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
@@ -106,23 +108,111 @@ def mk_entry(val=""):
     e.setText(str(val).strip() if val else "")
     return e
 
-_DATE_FMT   = "MM/dd/yyyy"
-_DATE_EMPTY = QDate(1900, 1, 1)   # sentinel = "no date entered"
+def to_qdate(val):
+    """Parse a stored date string (MM/DD/YYYY, or YYYY/MM/DD / YYYY-MM-DD from
+    older entries) into a QDate; returns an invalid QDate if unparseable."""
+    s = str(val or "").strip()
+    m = re.match(r"^(\d{1,2})/(\d{1,2})/(\d{4})$", s)
+    if m:
+        return QDate(int(m.group(3)), int(m.group(1)), int(m.group(2)))
+    m = re.match(r"^(\d{4})[/.\-](\d{1,2})[/.\-](\d{1,2})$", s)
+    if m:
+        return QDate(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+    return QDate()
+
+
+def age_at(birth, at=""):
+    """만 나이 on date `at` (stored-format strings; today if blank). None if unknown."""
+    b = to_qdate(birth)
+    a = to_qdate(at) if at else QDate.currentDate()
+    if not (b.isValid() and a.isValid()) or a < b:
+        return None
+    years = a.year() - b.year()
+    if (a.month(), a.day()) < (b.month(), b.day()):
+        years -= 1
+    return years
+
+
+class DateEntry(QLineEdit):
+    """Date field typed as YYYY/MM/DD: the '/' separators are inserted
+    automatically while typing digits. ge() returns the DB's stored
+    MM/DD/YYYY format; an incomplete/invalid entry is returned as typed and
+    the field is outlined in red so it can be corrected."""
+
+    def __init__(self, val=""):
+        super().__init__()
+        self.setPlaceholderText("YYYY/MM/DD")
+        self.setMaxLength(10)
+        self._prev_len = 0
+        self.textEdited.connect(self._reformat)
+        self.editingFinished.connect(self._check)
+        self.set_value(val)
+
+    def _reformat(self, text):
+        digits = re.sub(r"\D", "", text)[:8]
+        out = digits[:4]
+        if len(digits) > 4:
+            out += "/" + digits[4:6]
+        if len(digits) > 6:
+            out += "/" + digits[6:8]
+        # Typing forward past the year or month adds the next '/' right away;
+        # backspacing over a '/' must not re-add it.
+        if len(text) > self._prev_len and len(digits) in (4, 6):
+            out += "/"
+        self._prev_len = len(out)
+        if out != text:
+            self.setText(out)
+            self.setCursorPosition(len(out))
+        self._mark(True)
+
+    def _qdate(self):
+        m = re.match(r"^(\d{4})/(\d{2})/(\d{2})$", self.text().strip())
+        return QDate(int(m.group(1)), int(m.group(2)), int(m.group(3))) if m else QDate()
+
+    def is_valid(self):
+        # a pre-filled legacy value (e.g. year only) is accepted if left as is
+        t = self.text().strip()
+        return not t or t == self._initial or self._qdate().isValid()
+
+    def _check(self):
+        self._mark(self.is_valid())
+
+    def _mark(self, ok):
+        self.setStyleSheet("" if ok else f"border:1.5px solid {C['danger']};")
+        self.setToolTip("" if ok else "날짜를 YYYY/MM/DD 형식으로 입력하세요")
+
+    def set_value(self, val):
+        d = to_qdate(val)
+        self.setText(d.toString("yyyy/MM/dd") if d.isValid() else str(val or "").strip())
+        self._initial = self.text()
+        self._prev_len = len(self.text())
+        self._check()
+
+    def setDate(self, qdate):
+        self.set_value(qdate.toString("MM/dd/yyyy") if qdate.isValid() else "")
+
+    def value(self):
+        """'' when empty, MM/DD/YYYY when valid, otherwise the raw text."""
+        t = self.text().strip()
+        if not t:
+            return ""
+        d = self._qdate()
+        return d.toString("MM/dd/yyyy") if d.isValid() else t
+
+
+def dates_ok(form):
+    """Warn and return False if any date field inside form is invalid."""
+    for w in form.findChildren(DateEntry):
+        if not w.is_valid():
+            QMessageBox.warning(form, "날짜 오류", "날짜를 YYYY/MM/DD 형식으로 입력하세요.")
+            w.setFocus()
+            return False
+    return True
+
 
 def mk_date(val=""):
-    """Date picker (QDateEdit with calendar popup). Pass an existing MM/DD/YYYY
-    string to pre-fill; leave blank to start in the empty/no-date state."""
-    w = QDateEdit()
-    w.setCalendarPopup(True)
-    w.setDisplayFormat(_DATE_FMT)
-    w.setMinimumDate(_DATE_EMPTY)
-    w.setSpecialValueText(" ")      # shows a space when date == minimumDate
-    if val:
-        d = QDate.fromString(str(val).strip(), _DATE_FMT)
-        w.setDate(d if d.isValid() else _DATE_EMPTY)
-    else:
-        w.setDate(_DATE_EMPTY)
-    return w
+    """Date field (see DateEntry). Pass an existing stored date to pre-fill."""
+    return DateEntry(val)
 
 class _NoScrollComboBox(QComboBox):
     """A QComboBox that only responds to the mouse wheel while it has focus.
@@ -167,6 +257,8 @@ def mk_check(label, val=""):
     return cb
 
 def ge(w):
+    if isinstance(w, DateEntry):
+        return w.value()
     if isinstance(w, QDateEdit):
         return w.text().strip()   # "" when at sentinel (special value text = " ")
     if isinstance(w, QLineEdit):
